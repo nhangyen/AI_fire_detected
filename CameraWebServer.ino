@@ -1,11 +1,10 @@
 #include "esp_camera.h"
 #include <WiFi.h>
 #include <TelnetStream.h> // <-- THÊM VÀO
-
 #define Smoke_sensor   13
 #define Flame_sensor   14
 #define Buzzer         15
-
+// 
 #define CAMERA_MODEL_AI_THINKER
 #include "camera_pins.h"
 
@@ -43,7 +42,7 @@ void trigger_Alarm() {
 
 void setup() {
   Serial.begin(115200);
-  TelnetStream.begin(); // <-- THÊM VÀO
+  // TelnetStream.begin(); // <-- REMOVED: start Telnet after WiFi is connected
 
   Serial.setDebugOutput(true);
   Serial.println();
@@ -92,7 +91,7 @@ void setup() {
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {
     Serial.printf("Camera init failed with error 0x%x\n", err);
-    TelnetStream.printf("Camera init failed with error 0x%x\n", err);
+    // TelnetStream may not be initialized yet — avoid calling it here
     while (true) { delay(1000); }
   }
   //... (phần sensor_t)
@@ -103,17 +102,20 @@ void setup() {
   WiFi.begin(ssid, password);
 
   Serial.print("WiFi connecting");
-  TelnetStream.print("WiFi connecting");
+  // TelnetStream.print("WiFi connecting"); // <-- REMOVE early Telnet use
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
-    TelnetStream.print(".");
+    // TelnetStream.print("."); // <-- REMOVE early Telnet use
   }
   Serial.println("\nWiFi connected");
+
+  // Start Telnet logging only after WiFi is connected
+  TelnetStream.begin();
   TelnetStream.println("\nWiFi connected");
 
   // ====== WEBSERVER ======
-  startCameraServer();
+  // startCameraServer();
 
   Serial.print("Camera Ready! Use 'http://");
   TelnetStream.print("Camera Ready! Use 'http://");
@@ -126,8 +128,6 @@ void setup() {
 }
 
 void loop() {
-  TelnetStream.loop(); // Xử lý kết nối Telnet
-
   if (fire_smoke_detect()) {
     trigger_Alarm();
   } else {
