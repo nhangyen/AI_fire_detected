@@ -1,6 +1,7 @@
 #include "esp_camera.h"
 #include <WiFi.h>
-#include <TelnetStream.h> // <-- THÊM VÀO
+#include <TelnetStream.h> 
+#include <ArduinoOTA.h>   
 #define Smoke_sensor   13
 #define Flame_sensor   14
 #define Buzzer         15
@@ -24,7 +25,6 @@ bool fire_smoke_detect() {
   return (flame_status == LOW) || (smoke_status == LOW);
 }
 
-// BỎ COMMENT VÀ SỬA LẠI HÀM NÀY
 void trigger_Alarm() {
   static unsigned long prevmillis = 0;
   static bool buzzer_state = false;
@@ -42,7 +42,7 @@ void trigger_Alarm() {
 
 void setup() {
   Serial.begin(115200);
-  // TelnetStream.begin(); // <-- REMOVED: start Telnet after WiFi is connected
+  // TelnetStream.begin(); 
 
   Serial.setDebugOutput(true);
   Serial.println();
@@ -54,9 +54,8 @@ void setup() {
   digitalWrite(Red_led, LOW);
   digitalWrite(Buzzer, LOW);
 
-  // ====== CAMERA CONFIG (Giữ nguyên) ======
   camera_config_t config = {};
-  // ... (toàn bộ phần config camera của bạn)
+
   config.ledc_channel = LEDC_CHANNEL_0;
   config.ledc_timer = LEDC_TIMER_0;
   config.pin_d0 = Y2_GPIO_NUM;
@@ -91,31 +90,49 @@ void setup() {
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {
     Serial.printf("Camera init failed with error 0x%x\n", err);
-    // TelnetStream may not be initialized yet — avoid calling it here
     while (true) { delay(1000); }
   }
-  //... (phần sensor_t)
 
-  // ====== WIFI ======
+
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   WiFi.begin(ssid, password);
 
   Serial.print("WiFi connecting");
-  // TelnetStream.print("WiFi connecting"); // <-- REMOVE early Telnet use
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
-    // TelnetStream.print("."); // <-- REMOVE early Telnet use
   }
   Serial.println("\nWiFi connected");
 
-  // Start Telnet logging only after WiFi is connected
   TelnetStream.begin();
   TelnetStream.println("\nWiFi connected");
 
+  // ====== OTA (Over-The-Air) ======
+  ArduinoOTA.setHostname("ESP32-Camera");
+  ArduinoOTA.onStart([]() {
+    Serial.println("OTA Start");
+    TelnetStream.println("OTA Start");
+  });
+  ArduinoOTA.onEnd([]() {
+    Serial.println("\nOTA End");
+    TelnetStream.println("\nOTA End");
+  });
+  ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
+    char buf[64];
+    int pct = (progress * 100) / total;
+    snprintf(buf, sizeof(buf), "OTA Progress: %u%%", pct);
+    Serial.println(buf);
+    TelnetStream.println(buf);
+  });
+  ArduinoOTA.onError([](ota_error_t error) {
+    Serial.printf("OTA Error[%u]\n", error);
+    TelnetStream.printf("OTA Error[%u]\n", error);
+  });
+  ArduinoOTA.begin();
+
   // ====== WEBSERVER ======
-  // startCameraServer();
+  startCameraServer();
 
   Serial.print("Camera Ready! Use 'http://");
   TelnetStream.print("Camera Ready! Use 'http://");
@@ -134,5 +151,8 @@ void loop() {
     digitalWrite(Red_led, LOW);
     digitalWrite(Buzzer, LOW);
   }
-  delay(100); // Tăng delay một chút để hệ thống ổn định hơn
+
+  ArduinoOTA.handle();
+
+  delay(100); // Tăng delay
 }
