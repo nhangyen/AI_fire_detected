@@ -1,61 +1,41 @@
 #include "esp_camera.h"
 #include <WiFi.h>
 #include <TelnetStream.h> 
-#include <ArduinoOTA.h>   
-#define Smoke_sensor   13
-#define Flame_sensor   14
-#define Buzzer         15
-// 
+#include <ArduinoOTA.h>
+#include <HTTPClient.h>
+
+// ================= CONFIGURATION =================
+// 1. Cấu hình Mạng & Server
+const char* WIFI_SSID     = "hangnganhonha";
+const char* WIFI_PASS     = "29151516";
+
+// LƯU Ý: Thay IP này bằng IP máy tính bạn vừa tìm được (192.168.27.xxx)
+const char* SERVER_IP     = "192.168.27.55"; 
+const int   SERVER_PORT   = 8000;
+
+// 2. Cấu hình Pin (Chân kết nối)
+#define PIN_SMOKE_SENSOR  13
+#define PIN_FLAME_SENSOR  14
+#define PIN_BUZZER        15
+// LED báo trạng thái (Trên ESP32-CAM thường là GPIO 4 cho đèn Flash hoặc 33 cho đèn đỏ nhỏ)
+#define PIN_LED_ALARM     4 
+
+// 3. Cấu hình Thời gian
+const unsigned long SEND_INTERVAL_MS = 5000; // 5 giây gửi 1 lần
+
+// ================= CAMERA PINS =================
 #define CAMERA_MODEL_AI_THINKER
 #include "camera_pins.h"
 
-#ifndef LED_GPIO_NUM
-  #define LED_GPIO_NUM 4
-#endif
-#define Red_led LED_GPIO_NUM
+// ================= GLOBALS =================
+unsigned long lastSendTime = 0;
+String serverApiUrl = ""; // Sẽ được tạo tự động trong setup()
 
-const char *ssid     = "hangnganhonha";
-const char *password = "29151516";
+// ================= FUNCTIONS =================
 
-void startCameraServer();
-
-bool fire_smoke_detect() {
-  int flame_status = digitalRead(Flame_sensor);
-  int smoke_status = digitalRead(Smoke_sensor);
-  return (flame_status == LOW) || (smoke_status == LOW);
-}
-
-void trigger_Alarm() {
-  static unsigned long prevmillis = 0;
-  static bool buzzer_state = false;
-  const unsigned long beep_interval = 100;
-
-  digitalWrite(Red_led, HIGH);
-  TelnetStream.println("!!! ALARM: FIRE/SMOKE DETECTED !!!"); // Gửi log qua Telnet
-
-  if (millis() - prevmillis >= beep_interval) {
-    prevmillis = millis();
-    buzzer_state = !buzzer_state;
-    digitalWrite(Buzzer, buzzer_state ? HIGH : LOW);
-  }
-}
-
-void setup() {
-  Serial.begin(115200);
-  // TelnetStream.begin(); 
-
-  Serial.setDebugOutput(true);
-  Serial.println();
-
-  pinMode(Smoke_sensor, INPUT_PULLUP);
-  pinMode(Flame_sensor, INPUT_PULLUP);
-  pinMode(Red_led, OUTPUT);
-  pinMode(Buzzer, OUTPUT);
-  digitalWrite(Red_led, LOW);
-  digitalWrite(Buzzer, LOW);
-
-  camera_config_t config = {};
-
+// 1. Hàm khởi tạo Camera (Tách ra cho gọn)
+bool initCamera() {
+  camera_config_t config;
   config.ledc_channel = LEDC_CHANNEL_0;
   config.ledc_timer = LEDC_TIMER_0;
   config.pin_d0 = Y2_GPIO_NUM;
@@ -81,78 +61,152 @@ void setup() {
   config.fb_count = 1;
   config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
   config.fb_location = CAMERA_FB_IN_DRAM;
+
   if (psramFound()) {
     config.jpeg_quality = 10;
     config.fb_count = 2;
     config.grab_mode = CAMERA_GRAB_LATEST;
     config.fb_location = CAMERA_FB_IN_PSRAM;
   }
+
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {
     Serial.printf("Camera init failed with error 0x%x\n", err);
-    while (true) { delay(1000); }
+    return false;
   }
+  return true;
+}
 
-
+// 2. Hàm kết nối WiFi
+void connectWiFi() {
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
-  WiFi.begin(ssid, password);
+  WiFi.setSleep(false); // Quan trọng cho sự ổn định
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
 
-  Serial.print("WiFi connecting");
+  Serial.print("Connecting to WiFi");
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
   }
   Serial.println("\nWiFi connected");
-
-  TelnetStream.begin();
-  TelnetStream.println("\nWiFi connected");
-
-  // ====== OTA (Over-The-Air) ======
-  ArduinoOTA.setHostname("ESP32-Camera");
-  ArduinoOTA.onStart([]() {
-    Serial.println("OTA Start");
-    TelnetStream.println("OTA Start");
-  });
-  ArduinoOTA.onEnd([]() {
-    Serial.println("\nOTA End");
-    TelnetStream.println("\nOTA End");
-  });
-  ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
-    char buf[64];
-    int pct = (progress * 100) / total;
-    snprintf(buf, sizeof(buf), "OTA Progress: %u%%", pct);
-    Serial.println(buf);
-    TelnetStream.println(buf);
-  });
-  ArduinoOTA.onError([](ota_error_t error) {
-    Serial.printf("OTA Error[%u]\n", error);
-    TelnetStream.printf("OTA Error[%u]\n", error);
-  });
-  ArduinoOTA.begin();
-
-  // ====== WEBSERVER ======
-  startCameraServer();
-
-  Serial.print("Camera Ready! Use 'http://");
-  TelnetStream.print("Camera Ready! Use 'http://");
-  Serial.print(WiFi.localIP());
-  TelnetStream.print(WiFi.localIP());
-  Serial.println("' to connect");
-  TelnetStream.println("' to connect");
-  
-  TelnetStream.println("\nTelnet logging started!");
+  Serial.print("IP Address: ");
+  Serial.println(WiFi.localIP());
 }
 
-void loop() {
-  if (fire_smoke_detect()) {
-    trigger_Alarm();
-  } else {
-    digitalWrite(Red_led, LOW);
-    digitalWrite(Buzzer, LOW);
+// 3. Hàm gửi dữ liệu lên Django
+void sendDataToBackend() {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("Wifi Lost! Reconnecting...");
+    WiFi.reconnect();
+    return;
   }
 
+  HTTPClient http;
+  
+  // Đọc cảm biến: LOW(0) là Có cháy/khói -> chuyển thành 100.0
+  float flameValue = (digitalRead(PIN_FLAME_SENSOR) == LOW) ? 100.0 : 0.0;
+  float smokeValue = (digitalRead(PIN_SMOKE_SENSOR) == LOW) ? 100.0 : 0.0;
+
+  // Tạo chuỗi JSON bằng snprintf (Hiệu quả hơn cộng chuỗi)
+  char jsonBuffer[128];
+  snprintf(jsonBuffer, sizeof(jsonBuffer), 
+           "{\"device\": \"ESP32-01\", \"smoke\": %.1f, \"flame\": %.1f, \"unit\": \"%%\"}", 
+           smokeValue, flameValue);
+
+  // Gửi Request
+  http.begin(serverApiUrl);
+  http.addHeader("Content-Type", "application/json");
+  
+  int httpResponseCode = http.POST(jsonBuffer);
+
+  if (httpResponseCode > 0) {
+    // Thành công - Không cần in ra log để đỡ rối trừ khi cần debug
+    // Serial.printf("Sent OK. Code: %d\n", httpResponseCode);
+  } else {
+    Serial.printf("Error sending POST: %s\n", http.errorToString(httpResponseCode).c_str());
+    TelnetStream.printf("API Error: %d\n", httpResponseCode);
+  }
+  
+  http.end();
+}
+
+// 4. Hàm xử lý Báo động (Non-blocking Blink/Beep)
+void handleAlarm() {
+  static unsigned long prevAlarmMillis = 0;
+  static bool toggleState = false;
+  const unsigned long BEEP_INTERVAL = 100; // Tốc độ nháy/kêu
+
+  digitalWrite(PIN_LED_ALARM, HIGH); // Đèn đỏ luôn sáng khi có cháy
+  TelnetStream.println("!!! ALARM: FIRE/SMOKE DETECTED !!!"); 
+
+  // Tạo hiệu ứng còi kêu tít tít
+  if (millis() - prevAlarmMillis >= BEEP_INTERVAL) {
+    prevAlarmMillis = millis();
+    toggleState = !toggleState;
+    digitalWrite(PIN_BUZZER, toggleState ? HIGH : LOW);
+  }
+}
+
+void startCameraServer(); // Khai báo prototype (hàm này nằm trong thư viện camera example)
+
+// ================= MAIN SETUP =================
+void setup() {
+  Serial.begin(115200);
+  Serial.setDebugOutput(true);
+  Serial.println();
+
+  // 1. Setup Pins
+  pinMode(PIN_SMOKE_SENSOR, INPUT_PULLUP);
+  pinMode(PIN_FLAME_SENSOR, INPUT_PULLUP);
+  pinMode(PIN_LED_ALARM, OUTPUT);
+  pinMode(PIN_BUZZER, OUTPUT);
+  digitalWrite(PIN_LED_ALARM, LOW);
+  digitalWrite(PIN_BUZZER, LOW);
+
+  // 2. Init Camera
+  if (!initCamera()) {
+    while (true) delay(1000); // Dừng nếu lỗi cam
+  }
+
+  // 3. Connect Wifi
+  connectWiFi();
+  TelnetStream.begin();
+
+  // 4. Setup API URL
+  // Tạo URL đầy đủ: http://192.168.27.55:8000/api/sensor/
+  serverApiUrl = String("http://") + SERVER_IP + ":" + SERVER_PORT + "/api/sensor/";
+  Serial.println("Server URL: " + serverApiUrl);
+
+  // 5. Setup OTA
+  ArduinoOTA.setHostname("ESP32-SmartCam");
+  ArduinoOTA.begin();
+
+  // 6. Start Streaming Server
+  startCameraServer();
+  
+  Serial.printf("Camera Ready! Use 'http://%s' to connect\n", WiFi.localIP().toString().c_str());
+}
+
+// ================= MAIN LOOP =================
+void loop() {
+  // 1. Xử lý OTA
   ArduinoOTA.handle();
 
-  delay(100); // Tăng delay
+  // 2. Kiểm tra cảm biến (Ưu tiên cao nhất)
+  bool isEmergency = (digitalRead(PIN_FLAME_SENSOR) == LOW) || (digitalRead(PIN_SMOKE_SENSOR) == LOW);
+
+  if (isEmergency) {
+    handleAlarm();
+    // Tùy chọn: Gửi cảnh báo ngay lập tức ko cần chờ 5s?
+    // if (millis() - lastSendTime > 1000) { sendDataToBackend(); lastSendTime = millis(); }
+  } else {
+    digitalWrite(PIN_LED_ALARM, LOW);
+    digitalWrite(PIN_BUZZER, LOW);
+  }
+
+  // 3. Gửi dữ liệu định kỳ (Non-blocking)
+  if (millis() - lastSendTime >= SEND_INTERVAL_MS) {
+    lastSendTime = millis();
+    sendDataToBackend();
+  }
 }
